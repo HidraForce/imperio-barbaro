@@ -19,12 +19,17 @@ func TestModerationDegrees(t *testing.T) {
 		degree  int
 	}{
 		{"first warning", []string{"wars"}, 1},
+		{"first general warning", []string{"general"}, 1},
+		{"second general warning", []string{"general", "general"}, 2},
 		{"different sectors add up", []string{"wars", "capital"}, 2},
 		{"third warning", []string{"wars", "capital", "games"}, 3},
 		{"four in two sectors is not expulsion", []string{"wars", "wars", "capital", "capital"}, 3},
 		{"four in three sectors is not expulsion", []string{"wars", "wars", "capital", "games"}, 3},
 		{"four in one sector", []string{"wars", "wars", "wars", "wars"}, 4},
-		{"all four sectors", []string{"wars", "capital", "games", "replays"}, 4},
+		{"four general warnings", []string{"general", "general", "general", "general"}, 4},
+		{"previous four sectors do not qualify", []string{"wars", "capital", "games", "replays"}, 3},
+		{"general and three other sectors do not qualify", []string{"general", "wars", "capital", "games"}, 3},
+		{"all five sectors", []string{"general", "wars", "capital", "games", "replays"}, 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var records []moderationRecord
@@ -35,6 +40,124 @@ func TestModerationDegrees(t *testing.T) {
 				t.Fatalf("degree = %d, want %d", degree, tc.degree)
 			}
 		})
+	}
+}
+
+func TestGeneralWarningsRenewActiveCyclesAndExpire(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	records := []moderationRecord{
+		policyWarning("general", now.Add(-70*24*time.Hour)),
+		policyWarning("wars", now.Add(-29*24*time.Hour)),
+		policyWarning("general", now.Add(-24*time.Hour)),
+	}
+	result := evaluateModeration(records, now)
+	if result[0].ExpiresAt != now.Add(-40*24*time.Hour).Format(time.RFC3339Nano) || activeModerationWarning(result[0], now) {
+		t.Fatal("expired general cycle revived", result[0])
+	}
+	expires := now.Add(29 * 24 * time.Hour)
+	for _, record := range result[1:] {
+		if record.ExpiresAt != expires.Format(time.RFC3339Nano) || !activeModerationWarning(record, now) {
+			t.Fatal("general warning did not renew the active cycle", record)
+		}
+	}
+	if degree := moderationDegree(result, "#P0Y8LQ", now); degree != 2 {
+		t.Fatal("general warning did not count", degree)
+	}
+	if degree := moderationDegree(evaluateModeration(records, expires), "#P0Y8LQ", expires); degree != 0 {
+		t.Fatal("general warnings did not expire at the boundary", degree)
+	}
+}
+
+func TestModerationAPIAcceptsGeneralWarningsAndPreservesTrainingKey(t *testing.T) {
+	a := adminTestApp(t)
+	handler := adminTestRouter(a)
+	endpoint := "https://dashboard.imperiobarbaro.com.br/api/moderation?clan=1"
+	warning := map[string]any{"playerTag": "#P0Y8LQ", "playerName": "Jogador", "kind": "warning", "sector": "general", "status": "active", "reason": "Conduta geral."}
+	punishment := map[string]any{"playerTag": "#P0Y8LQ", "playerName": "Jogador", "kind": "punishment", "sanction": "two_wars", "status": "active", "reason": "Reincidência."}
+	post := func(input any, want int) moderationRecord {
+		t.Helper()
+		res := adminTestRequest(handler, "POST", endpoint, input, true)
+		if res.Code != want {
+			t.Fatalf("status %d, want %d: %s", res.Code, want, res.Body.String())
+		}
+		var saved moderationRecord
+		if want == 201 {
+			if err := json.Unmarshal(res.Body.Bytes(), &saved); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return saved
+	}
+	first := post(warning, 201)
+	if first.Sector != "general" || first.IssuedAt == "" {
+		t.Fatal("general warning was not classified and confirmed", first)
+	}
+	post(punishment, 400)
+	post(warning, 201)
+	post(punishment, 201)
+	post(warning, 201)
+	post(warning, 201)
+	punishment["sanction"] = "expulsion"
+	post(punishment, 201)
+	warning["playerTag"], warning["sector"] = "#QY8L0P", "replays"
+	training := post(warning, 201)
+	if training.Sector != "replays" || training.IssuedAt == "" {
+		t.Fatal("training warning lost its persisted sector key", training)
+	}
+	res := adminTestRequest(handler, "GET", endpoint, nil, true)
+	var data struct {
+		Items []moderationRecord `json:"items"`
+	}
+	if res.Code != 200 || json.Unmarshal(res.Body.Bytes(), &data) != nil {
+		t.Fatal(res.Code, res.Body.String())
+	}
+	foundGeneral, foundTraining := false, false
+	for _, record := range data.Items {
+		if record.ID == first.ID {
+			foundGeneral = true
+			if record.Sector != "general" || !activeModerationWarning(record, time.Now().UTC()) {
+				t.Fatal("general warning did not retain normal expiry", record)
+			}
+		}
+		if record.ID == training.ID {
+			foundTraining = true
+			if record.Sector != "replays" || !activeModerationWarning(record, time.Now().UTC()) {
+				t.Fatal("training history changed on reload", record)
+			}
+		}
+	}
+	if !foundGeneral || !foundTraining {
+		t.Fatal("sector history missing after reload", data.Items)
+	}
+}
+
+func TestModerationAPIPreservesHistoricalFourSectorExpulsion(t *testing.T) {
+	a := adminTestApp(t)
+	handler := adminTestRouter(a)
+	ctx := context.Background()
+	for _, sector := range []string{"games", "capital", "wars", "replays"} {
+		record := policyWarning(sector, time.Now().UTC())
+		if _, err := insertModeration(ctx, a.db, "P0Y8LQ", &record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	legacy := moderationRecord{PlayerTag: "#P0Y8LQ", PlayerName: "Jogador", Kind: "punishment", Sanction: "expulsion", Status: "active", Reason: "Decisão histórica da liderança.", Action: moderationSanctions["expulsion"], Source: "manual", AppliedAt: time.Now().UTC().Format(time.RFC3339Nano)}
+	if _, err := insertModeration(ctx, a.db, "P0Y8LQ", &legacy); err != nil {
+		t.Fatal(err)
+	}
+	input := map[string]any{"revision": legacy.Revision, "playerTag": legacy.PlayerTag, "playerName": legacy.PlayerName, "kind": legacy.Kind, "sanction": legacy.Sanction, "status": legacy.Status, "reason": legacy.Reason, "notes": "Histórico conferido."}
+	endpoint := "https://dashboard.imperiobarbaro.com.br/api/moderation"
+	res := adminTestRequest(handler, "POST", endpoint+"?clan=1", input, true)
+	if res.Code != 400 {
+		t.Fatal("new expulsion allowed without all five sectors", res.Code, res.Body.String())
+	}
+	res = adminTestRequest(handler, "PUT", endpoint+"/"+legacy.ID+"?clan=1", input, true)
+	var saved moderationRecord
+	if res.Code != 200 || json.Unmarshal(res.Body.Bytes(), &saved) != nil {
+		t.Fatal("historical decision could not be maintained", res.Code, res.Body.String())
+	}
+	if saved.Sanction != "expulsion" || saved.Status != "active" || saved.Action != legacy.Action || saved.AppliedAt != legacy.AppliedAt || saved.Notes != input["notes"] {
+		t.Fatal("historical expulsion changed under the new rule", saved)
 	}
 }
 
@@ -130,6 +253,9 @@ func TestModerationAPIEnforcesDegreesAndClanIsolation(t *testing.T) {
 	post(warning, 201)
 	post(punishment, 400)
 	warning["sector"] = "replays"
+	post(warning, 201)
+	post(punishment, 400)
+	warning["sector"] = "general"
 	post(warning, 201)
 	post(punishment, 201)
 	punishment["sanction"] = "demotion"

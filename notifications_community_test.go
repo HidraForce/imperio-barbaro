@@ -35,6 +35,7 @@ func TestAllClansReachEveryDeviceIncludingLegacyEnrollments(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			configureActiveAnnouncementEvents(t, a)
 			if err = a.initAnnouncementAccess("", "", testClanAnnouncementPasswords()); err != nil {
 				t.Fatal(err)
 			}

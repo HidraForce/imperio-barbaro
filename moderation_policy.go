@@ -25,7 +25,7 @@ func automaticSector(source string) string {
 }
 
 func validModerationSector(sector string) bool {
-	return sector == "games" || sector == "capital" || sector == "wars" || sector == "replays"
+	return sector == "general" || sector == "games" || sector == "capital" || sector == "wars" || sector == "replays"
 }
 
 func warningIssuedAt(record moderationRecord) (time.Time, error) {
@@ -95,7 +95,7 @@ func moderationDegree(records []moderationRecord, playerTag string, now time.Tim
 			sectors[r.Sector]++
 		}
 	}
-	if len(sectors) == 4 {
+	if sectors["general"] > 0 && sectors["games"] > 0 && sectors["capital"] > 0 && sectors["wars"] > 0 && sectors["replays"] > 0 {
 		return 4
 	}
 	for _, count := range sectors {
@@ -113,7 +113,7 @@ func (a *app) validateModerationPolicy(w http.ResponseWriter, r *http.Request, t
 	}
 	if record.Kind == "warning" {
 		if (record.Status == "active" || record.Status == "pending") && !validModerationSector(record.Sector) {
-			return reject("Selecione o setor do aviso: Jogos, Capital, Guerras ou Replays.")
+			return reject("Selecione o setor do aviso: Geral, Jogos, Capital, Guerras ou Treinamento.")
 		}
 		record.Action, record.Sanction = "", ""
 		return true
@@ -152,7 +152,7 @@ func (a *app) validateModerationPolicy(w http.ResponseWriter, r *http.Request, t
 		return reject("Todo membro recebe um aviso antes da punição. São necessários pelo menos dois avisos ativos.")
 	}
 	if record.Sanction == "expulsion" && degree != 4 {
-		return reject("Expulsão exige quatro avisos ativos no mesmo setor ou pelo menos um em cada um dos quatro setores.")
+		return reject("Expulsão exige quatro avisos ativos no mesmo setor ou pelo menos um em cada um dos cinco setores: Geral, Jogos, Capital, Guerras e Treinamento.")
 	}
 	if degree == 4 && record.Sanction != "expulsion" {
 		return reject("O membro atingiu o grau 4. A medida prevista pela regra é expulsão.")

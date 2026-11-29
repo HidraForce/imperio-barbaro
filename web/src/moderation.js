@@ -2,7 +2,7 @@ import { playerMessageLabel } from './contact-numbers.js'
 import { clanPresence } from './member-presence.js'
 
 const tagKey = value => String(value || '').replace(/^#/, '').toUpperCase()
-export const moderationSectors = { games: 'Jogos', capital: 'Capital', wars: 'Guerras', replays: 'Replays' }
+export const moderationSectors = { general: 'Geral', games: 'Jogos', capital: 'Capital', wars: 'Guerras', replays: 'Treinamento' }
 export const moderationSanctions = { two_wars: 'Fora das próximas duas guerras.', demotion: 'Perda de cargo.', expulsion: 'Expulsão do clã.' }
 export function moderationSector(record) { return record.sector || ({ war: 'wars', cwl: 'wars', raids: 'capital' })[record.source] || '' }
 export function moderationStatus(record, now = Date.now()) {
@@ -58,7 +58,7 @@ export function moderationMessage(record, clanName, phones={}, current=null) {
   if (current===false) lines.push('Fora do clã atual. Registro histórico preservado para conferência da liderança.')
   if (record.action) lines.push((record.status==='pending'?'Medida em avaliação: ':record.status==='active'?'Medida definida: ':'Medida registrada: ') + record.action)
   if (effectiveStatus === 'pending') lines.push('Registro em conferência pela liderança; apresente sua justificativa antes de qualquer decisão.')
-  else if (current!==false && effectiveStatus==='active' && record.kind === 'warning') lines.push('1º aviso: advertência antes de qualquer punição. 2º aviso: fora de duas guerras ou perda de cargo. Quatro avisos no mesmo setor ou pelo menos um em cada um dos quatro setores (Jogos, Capital, Guerras e Replays): expulsão. Os avisos expiram após 30 dias sem reincidência; um novo aviso reinicia o prazo de todos os avisos ainda ativos. Apresente sua justificativa se houver um impedimento.')
+  else if (current!==false && effectiveStatus==='active' && record.kind === 'warning') lines.push('1º aviso: advertência antes de qualquer punição. 2º aviso: fora de duas guerras ou perda de cargo. Quatro avisos no mesmo setor ou pelo menos um em cada um dos cinco setores (Geral, Jogos, Capital, Guerras e Treinamento): expulsão. Os avisos expiram após 30 dias sem reincidência; um novo aviso reinicia o prazo de todos os avisos ainda ativos. Apresente sua justificativa se houver um impedimento.')
   if (effectiveStatus === 'expired') lines.push('Aviso expirado após 30 dias sem reincidência. Não conta para punições.')
   return lines.join('\n\n')
 }
