@@ -27,6 +27,7 @@ func notificationTestApp(t *testing.T) (*app, http.Handler) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	configureActiveAnnouncementEvents(t, a)
 	a.contactsVault = newContactVault("contacts-test-private-password")
 	r := chi.NewRouter()
 	if err := a.initAnnouncementAccess("custom-test-private-password", "timer-test-private-password", testClanAnnouncementPasswords()); err != nil {
@@ -346,7 +347,7 @@ func TestSecondWarAttackOnlyAfterTwelveHours(t *testing.T) {
 	start := now.Add(-11 * time.Hour)
 	state := "inWar"
 	a.clash = &http.Client{Transport: clashTransport(func(_ *http.Request) (*http.Response, error) {
-		body, _ := json.Marshal(map[string]any{"state": state, "attacksPerMember": 2, "startTime": start.Format("20060102T150405.000Z"), "endTime": now.Add(12 * time.Hour).Format("20060102T150405.000Z")})
+		body, _ := json.Marshal(map[string]any{"state": state, "attacksPerMember": 2, "startTime": start.Format("20060102T150405.000Z"), "endTime": now.Add(12 * time.Hour).Format("20060102T150405.000Z"), "clan": map[string]string{"tag": "#" + a.clanTags["1"]}})
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(string(body)))}, nil
 	})}
 	if a.warReminderReady(context.Background(), "1", true, now) == nil {

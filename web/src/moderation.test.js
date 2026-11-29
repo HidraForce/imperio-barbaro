@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { moderationSummary, moderationLabel, moderationStatus, moderationMessage, punishmentListMessage } from './moderation.js'
+import { moderationSummary, moderationLabel, moderationStatus, moderationMessage, moderationSector, moderationSectorCounts, moderationSectors, punishmentListMessage } from './moderation.js'
 const now = Date.now()
 const warning = overrides => ({ playerTag: '#P0Y8LQ', playerName: 'Jogador', kind: 'warning', status: 'active', sector: 'wars', createdAt: new Date(now).toISOString(), expiresAt: new Date(now + 30*86400000).toISOString(), reason: 'Zero ataques na guerra.', ...overrides })
 test('Primeiro aviso acompanha cooperação; segundo solicita decisão sem aplicar punição', () => {
@@ -10,6 +10,35 @@ test('Primeiro aviso acompanha cooperação; segundo solicita decisão sem aplic
   const [second] = moderationSummary([warning(), warning({ source: 'cwl' })])
   assert.equal(second.needsDecision, true); assert.equal(second.punishments, 0)
   assert.match(moderationLabel(second), /decidir punição/)
+})
+
+test('Avisos gerais contam nos graus e expiram com a mesma regra', () => {
+  for (const [count, degree, needsDecision] of [[1, 1, false], [2, 2, true], [4, 4, true]]) {
+    const records = Array.from({ length: count }, () => warning({ sector: 'general' }))
+    const [player] = moderationSummary(records, now)
+    assert.equal(player.warnings, count)
+    assert.equal(player.sectors.general, count)
+    assert.equal(player.degree, degree)
+    assert.equal(player.needsDecision, needsDecision)
+    assert.match(moderationSectorCounts(player), new RegExp(`Geral: ${count}`))
+  }
+  const expired = warning({ sector: 'general', expiresAt: new Date(now).toISOString() })
+  assert.equal(moderationStatus(expired, now), 'expired')
+  assert.deepEqual(moderationSummary([expired], now), [])
+  assert.match(moderationMessage(warning({ sector: 'general' }), 'Meu clã'), /Setor: Geral/)
+})
+
+test('Histórico de replays aparece como Treinamento sem alterar a chave persistida', () => {
+  const record = warning({ sector: 'replays' })
+  const stored = JSON.stringify(record)
+  assert.equal(moderationSectors.replays, 'Treinamento')
+  assert.equal(moderationSector(record), 'replays')
+  const [player] = moderationSummary([record], now)
+  assert.equal(player.sectors.replays, 1)
+  assert.match(moderationSectorCounts(player), /Treinamento: 1/)
+  assert.match(moderationMessage(record, 'Meu clã'), /Setor: Treinamento/)
+  assert.ok(!moderationMessage(record, 'Meu clã').includes('Replays'))
+  assert.equal(JSON.stringify(record), stored)
 })
 test('Raids a conferir, avisos removidos ou justificados não causam punições', () => {
   const [player] = moderationSummary([warning(), warning({ status: 'pending' }), warning({ status: 'dismissed' }), warning({ status: 'justified' }), warning({ status: 'resolved' })])
@@ -54,14 +83,16 @@ test('Individual punishment selection keeps different accounts separate and mark
   assert.ok(!removed.includes('Uma segunda ocorrência'))
 })
 
-test('Degrees add different sectors but expulsion requires one sector with four or all four sectors', () => {
+test('Degrees add different sectors but expulsion requires one sector with four or all five sectors', () => {
   for (const [sectors, degree] of [
     [['wars', 'capital'], 2],
     [['wars', 'capital', 'games'], 3],
     [['wars', 'wars', 'capital', 'capital'], 3],
     [['wars', 'wars', 'capital', 'games'], 3],
     [['wars', 'wars', 'wars', 'wars'], 4],
-    [['wars', 'capital', 'games', 'replays'], 4],
+    [['wars', 'capital', 'games', 'replays'], 3],
+    [['general', 'wars', 'capital', 'games'], 3],
+    [['general', 'wars', 'capital', 'games', 'replays'], 4],
   ]) {
     const [player] = moderationSummary(sectors.map(sector => warning({ sector })), now)
     assert.equal(player.degree, degree)
@@ -71,7 +102,7 @@ test('Degrees add different sectors but expulsion requires one sector with four 
 })
 
 test('An existing lesser punishment cannot hide a newly reached expulsion degree', () => {
-  const records = ['wars', 'capital', 'games', 'replays'].map(sector => warning({ sector }))
+  const records = ['general', 'wars', 'capital', 'games', 'replays'].map(sector => warning({ sector }))
   records.push(warning({ kind: 'punishment', sanction: 'two_wars', action: 'Fora de duas guerras.' }))
   let [player] = moderationSummary(records, now)
   assert.equal(player.needsDecision, true)
@@ -80,6 +111,19 @@ test('An existing lesser punishment cannot hide a newly reached expulsion degree
   ;[player] = moderationSummary(records, now)
   assert.equal(player.needsDecision, false)
   assert.match(moderationLabel(player), /Expulsão registrada/)
+})
+
+test('Expulsão histórica dos quatro setores permanece registrada após a regra dos cinco setores', () => {
+  const records = ['wars', 'capital', 'games', 'replays'].map(sector => warning({ sector }))
+  const decision = warning({ kind: 'punishment', sanction: 'expulsion', action: 'Expulsão do clã.' })
+  records.push(decision)
+  const [player] = moderationSummary(records, now)
+  assert.equal(player.degree, 3)
+  assert.equal(player.punishments, 1)
+  assert.equal(player.needsDecision, false)
+  assert.equal(player.decisions[0], decision)
+  assert.match(punishmentListMessage(records, 'Meu clã'), /Medida definida: Expulsão do clã/)
+  assert.match(moderationMessage(warning({ sector: 'general' }), 'Meu clã'), /cinco setores \(Geral, Jogos, Capital, Guerras e Treinamento\)/)
 })
 
 test('Expired warnings disappear from degrees at the boundary but remain in messages as history', () => {

@@ -8,7 +8,6 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
@@ -408,6 +407,13 @@ func (a *app) announcementStatus(w http.ResponseWriter, r *http.Request) {
 	status["templates"] = announcementTemplates
 	status["cooldowns"] = cooldowns
 	status["items"] = items
+	eventCtx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	availability := a.announcementAvailability(eventCtx, id, time.Now().UTC())
+	for kind, event := range availability {
+		availability[kind] = event.current(time.Now().UTC())
+	}
+	status["availability"] = availability
 	status["serverTime"] = time.Now().Unix()
 	status["customConfigured"] = a.customVault != nil && a.customVault.configured
 	status["timerConfigured"] = a.timerVault != nil && a.timerVault.configured
@@ -425,30 +431,13 @@ func (a *app) announcementAudience(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *app) warReminderReady(ctx context.Context, clanID string, second bool, now time.Time) error {
-	tag := a.clanTags[clanID]
-	if tag == "" || a.token == "" {
-		return fmt.Errorf("Configure a API do clã para conferir a guerra antes de enviar.")
+	kind := "war-zero"
+	if second {
+		kind = "war-second"
 	}
-	body, _, err := a.fetchClash(ctx, "/clans/"+url.PathEscape("#"+tag)+"/currentwar")
-	if err != nil {
-		return fmt.Errorf("Não foi possível conferir a guerra. Atualize os dados e tente novamente.")
-	}
-	var war struct {
-		State            string `json:"state"`
-		StartTime        string `json:"startTime"`
-		EndTime          string `json:"endTime"`
-		AttacksPerMember int    `json:"attacksPerMember"`
-	}
-	if json.Unmarshal(body, &war) != nil || war.State != "inWar" || war.AttacksPerMember != 2 {
-		return fmt.Errorf("Este aviso exige uma guerra em andamento com dois ataques por jogador.")
-	}
-	start, err := time.Parse("20060102T150405.000Z", war.StartTime)
-	end, endErr := time.Parse("20060102T150405.000Z", war.EndTime)
-	if err != nil || endErr != nil || now.Before(start) || !now.Before(end) {
-		return fmt.Errorf("O horário desta guerra não pôde ser confirmado.")
-	}
-	if second && now.Before(start.Add(12*time.Hour)) {
-		return fmt.Errorf("O segundo ataque será liberado em %s, após 12 horas de guerra.", start.Add(12*time.Hour).In(time.FixedZone("Brasília", -3*3600)).Format("02/01 às 15:04"))
+	result := a.announcementEventAvailability(ctx, clanID, kind, now)
+	if !result.Allowed {
+		return fmt.Errorf("%s", result.Reason)
 	}
 	return nil
 }
@@ -502,9 +491,14 @@ func (a *app) sendAnnouncement(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	now := time.Now().UTC()
-	if strings.HasPrefix(input.Kind, "war-") {
-		if err := a.warReminderReady(r.Context(), input.ClanID, input.Kind == "war-second", now); err != nil {
-			securityError(w, 409, err.Error())
+	if input.Kind != "custom" {
+		eventCtx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+		event := a.announcementEventAvailability(eventCtx, input.ClanID, input.Kind, now)
+		cancel()
+		now = time.Now().UTC()
+		event = event.current(now)
+		if !event.Allowed {
+			securityError(w, 409, event.Reason)
 			return
 		}
 	}

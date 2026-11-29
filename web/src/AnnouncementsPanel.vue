@@ -2,48 +2,53 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { adminAPI } from './admin-api.js'
 import { createAnnouncementVault } from './announcement-vault.js'
+import { announcementEventBlock } from './announcement-events.js'
 const props=defineProps({clanId:String,war:Object,warLoading:Boolean})
 const clanVault=createAnnouncementVault('clans/'+props.clanId,'X-Clan-Announcements-Session')
 const vault=createAnnouncementVault('custom','X-Notifications-Session')
 const timerVault=createAnnouncementVault('timer','X-Super-Notifications-Session')
 const data=ref(null),error=ref(''),feedback=ref(''),busy=ref(false),loading=ref(true),title=ref(''),body=ref(''),now=ref(Date.now()),offset=ref(0)
 const sentNoticeURL=ref('')
+const availabilityReady=ref(false)
 const installURL='https://imperiobarbaro.com.br/instalar'
-let generation=0,timer,poll
+let generation=0,timer,poll,refreshing=false
 const timestamp=computed(()=>Math.floor((now.value+offset.value)/1000))
 const clanAccess=computed(()=>clanVault.unlocked.value&&Array.isArray(data.value?.templates))
 function remaining(kind){return Math.max(0,(data.value?.cooldowns?.[kind]||0)-timestamp.value)}
 function waitLabel(kind){const n=remaining(kind);return n?`Disponível em ${Math.floor(n/60)}:${String(n%60).padStart(2,'0')}`:'Enviar aviso'}
-function warDate(value){return Date.parse(value?.replace(/^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})\.000Z$/,'$1-$2-$3T$4:$5:$6Z'))}
-function warBlock(kind){
- if(!kind.startsWith('war-'))return ''
- if(props.warLoading)return 'Conferindo guerra…'
- const start=warDate(props.war?.startTime),end=warDate(props.war?.endTime)
- if(props.war?.state!=='inWar'||props.war?.attacksPerMember!==2||!Number.isFinite(start)||!Number.isFinite(end)||now.value+offset.value<start||now.value+offset.value>=end)return 'Aguarde uma guerra com 2 ataques em andamento.'
- if(kind==='war-second'&&now.value+offset.value<start+12*3600000)return 'Liberado após 12 horas de guerra.'
- return ''
-}
-async function load(silent=false){
+function eventBlock(kind){return announcementEventBlock(kind,availabilityReady.value?data.value?.availability:null,timestamp.value)}
+async function load(silent=false,force=false){
+ if(silent&&refreshing&&!force)return
  const current=++generation,clan=props.clanId
- if(!silent){loading.value=true;data.value=null;error.value=''}
+ const requestedAt=Date.now()
+ refreshing=true
+ if(force)availabilityReady.value=false
+ if(!silent){loading.value=true;data.value=null;error.value='';availabilityReady.value=false}
  try{
   const url='/api/announcements?clan='+encodeURIComponent(clan)
   const value=clanVault.unlocked.value?await clanVault.request(url):await adminAPI(url)
   if(current!==generation)return
   data.value=value
-  if(value.serverTime)offset.value=value.serverTime*1000-Date.now()
+  now.value=Date.now()
+  availabilityReady.value=Number.isSafeInteger(value.serverTime)&&value.serverTime>0&&now.value>=requestedAt&&now.value-requestedAt<=60000
+  if(availabilityReady.value)offset.value=value.serverTime*1000-now.value
  }
- catch(e){if(current===generation)error.value=e.message}
- finally{if(current===generation)loading.value=false}
+ catch(e){if(current===generation){error.value=e.message;availabilityReady.value=false}}
+ finally{if(current===generation){loading.value=false;refreshing=false}}
 }
 async function send(kind){
- if(busy.value||!clanAccess.value||remaining(kind)||warBlock(kind))return
+ now.value=Date.now()
+ if(busy.value||!clanAccess.value||remaining(kind)||eventBlock(kind))return
  const clan=props.clanId
  busy.value=true;error.value='';feedback.value='';sentNoticeURL.value=''
  try{
   const input={clanId:clan,kind,...(kind==='custom'?{title:title.value,body:body.value}:{})}
   const senderSubscription=await currentDeviceSubscription()
   if(senderSubscription)input.senderSubscription=senderSubscription
+  now.value=Date.now()
+  if(clan!==props.clanId||!clanAccess.value)return
+  const blocked=eventBlock(kind)
+  if(blocked){error.value=blocked;return}
   const options={method:'POST',body:JSON.stringify(input)}
   const result=kind==='custom'?await vault.request('/api/announcements/custom',options,clanVault.request):await clanVault.request('/api/announcements',options)
   if(!clanAccess.value)return
@@ -51,8 +56,8 @@ async function send(kind){
   sentNoticeURL.value='/app#'+encodeURIComponent(result.id)
   data.value.cooldowns[kind]=result.nextAt
   if(kind==='custom'){title.value='';body.value=''}
- }catch(e){if(clan===props.clanId){error.value=e.message;if([401,423].includes(e.status)&&kind==='custom')vault.lock(e.message)}}
- finally{busy.value=false;await load(true)}
+ }catch(e){if(clan===props.clanId){error.value=e.message;availabilityReady.value=false;if([401,423].includes(e.status)&&kind==='custom')vault.lock(e.message)}}
+ finally{busy.value=false;await load(true,true)}
 }
 async function currentDeviceSubscription(){
  try{
@@ -65,14 +70,15 @@ async function currentDeviceSubscription(){
 function date(n){return new Date(n*1000).toLocaleString('pt-BR')}
 async function copy(){try{await navigator.clipboard.writeText(installURL);feedback.value='Link de instalação copiado.'}catch{feedback.value='Copie o link de instalação exibido acima.'}}
 async function resetTimer(kind){
- if(busy.value||!clanAccess.value||!timerVault.unlocked.value)return
+ now.value=Date.now()
+ if(busy.value||!clanAccess.value||!timerVault.unlocked.value||eventBlock(kind))return
  const clan=props.clanId
  busy.value=true;error.value='';feedback.value=''
  try{await timerVault.request('/api/announcements/timer/reset',{method:'POST',body:JSON.stringify({clanId:clan,kind})},clanVault.request);if(clanAccess.value)feedback.value='Intervalo liberado para este botão. O próximo envio inicia uma nova hora.'}
- catch(e){if(clan===props.clanId)error.value=e.message}
- finally{busy.value=false;await load(true)}
+ catch(e){if(clan===props.clanId){error.value=e.message;availabilityReady.value=false}}
+ finally{busy.value=false;await load(true,true)}
 }
-function resumeAccess(){if(!document.hidden){clanVault.resume();vault.resume();timerVault.resume()}}
+function resumeAccess(){if(!document.hidden){now.value=Date.now();availabilityReady.value=false;clanVault.resume();vault.resume();timerVault.resume();if(!busy.value)load(true)}}
 function lockAll(){clanVault.lock();vault.lock();timerVault.lock()}
 watch(clanVault.unlocked,unlocked=>{
  if(!unlocked){vault.lock();timerVault.lock();title.value='';body.value='';feedback.value='';sentNoticeURL.value=''}
@@ -104,7 +110,7 @@ onUnmounted(()=>{document.removeEventListener('visibilitychange',resumeAccess);w
     <form v-else-if="!timerVault.unlocked.value" @submit.prevent="timerVault.unlock"><label>Senha de liberação do intervalo<input v-model="timerVault.password.value" type="password" autocomplete="off" required :disabled="timerVault.busy.value"></label><button class="secondary" :disabled="timerVault.busy.value">{{ timerVault.busy.value?'Desbloqueando…':'Desbloquear liberação' }}</button></form>
     <p v-else class="notice">Liberação disponível por até dez minutos, mesmo ao trocar de aplicativo ou recarregar a página. Use “Liberar agora” no botão desejado.</p><p v-if="timerVault.error.value" role="alert">{{ timerVault.error.value }}</p>
    </section>
-   <div class="announcement-grid"><article v-for="item in data.templates" :key="item.kind" class="announcement-card"><small>{{ data.clanName }} · {{ item.label }}</small><h3>{{ item.title }}</h3><p>{{ item.body }}</p><button class="primary" :disabled="busy||remaining(item.kind)>0||!!warBlock(item.kind)" @click="send(item.kind)">{{ remaining(item.kind)?waitLabel(item.kind):warBlock(item.kind)||'Enviar aviso' }}</button><button v-if="remaining(item.kind)>0&&timerVault.unlocked.value" class="secondary" :disabled="busy" @click="resetTimer(item.kind)">Liberar agora</button></article></div>
+   <div class="announcement-grid"><article v-for="item in data.templates" :key="item.kind" class="announcement-card"><small>{{ data.clanName }} · {{ item.label }}</small><h3>{{ item.title }}</h3><p>{{ item.body }}</p><small v-if="eventBlock(item.kind)&&remaining(item.kind)>0" class="announcement-cooldown">Intervalo do botão: {{ waitLabel(item.kind) }}</small><button class="primary" :disabled="busy||remaining(item.kind)>0||!!eventBlock(item.kind)" @click="send(item.kind)">{{ eventBlock(item.kind)||waitLabel(item.kind) }}</button><button v-if="remaining(item.kind)>0&&timerVault.unlocked.value" class="secondary" :disabled="busy||!!eventBlock(item.kind)" @click="resetTimer(item.kind)">Liberar agora</button></article></div>
    <section class="custom-announcement"><div class="section"><div><small>ACESSO PROTEGIDO</small><h2>Aviso personalizado</h2><p>Use a senha exclusiva de avisos personalizados. O acesso dura até dez minutos, mesmo ao trocar de aplicativo ou recarregar a página.</p></div><button v-if="vault.unlocked.value" class="secondary" @click="vault.lock()">Bloquear</button></div>
     <p v-if="!data.customConfigured" class="notice">A senha de avisos personalizados ainda não foi configurada.</p>
     <form v-else-if="!vault.unlocked.value" @submit.prevent="vault.unlock"><label>Senha de avisos personalizados<input v-model="vault.password.value" type="password" autocomplete="off" required :disabled="vault.busy.value"></label><button class="primary" :disabled="vault.busy.value">{{ vault.busy.value?'Desbloqueando…':'Desbloquear' }}</button><p v-if="vault.error.value" role="alert">{{ vault.error.value }}</p></form>
