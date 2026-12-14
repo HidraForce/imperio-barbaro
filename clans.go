@@ -20,7 +20,7 @@ var communityClans = [...]communityClan{
 	},
 	{
 		ID: "2", Name: "Império Bárbar2", Label: "Clã secundário", ProfileTag: "2RJY0VC8C", RulesAnchor: "regras-secundario",
-		Description: "Uma academia para aprender ataques, recuperar a vila e crescer junto com a equipe.",
+		Description: "O segundo braço da nossa comunidade, onde cada jogador pode evoluir no seu ritmo e crescer com a equipe.",
 	},
 	{
 		ID: "3", Name: "Império Bárbaro 3", Label: "Clã terciário", ProfileTag: "2CJR2VL8R", RulesAnchor: "regras-cla-3",

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { buildAttackOverview } from './attack-overview.js'
+import { buildAttackOverview, sortOverviewByPhone } from './attack-overview.js'
 
 const members = [{ tag: '#A', name: 'Ana' }, { tag: '#B', name: 'Bruno' }, { tag: '#C', name: 'Carlos' }]
 const raidRecord = { rosterDuringRaid: true, roster: members.slice(0, 2), season: { state: 'ongoing', members: [{ ...members[0], attacks: 5, attackLimit: 5, bonusAttackLimit: 1 }] } }
@@ -50,4 +50,15 @@ test('Ataques não realizados após o encerramento continuam visíveis, inclusiv
 test('Não presume conclusão quando o limite de ataques da raid é desconhecido', () => {
   const rows = buildAttackOverview({ members, raidRecord: { roster: members, season: { members: [{ ...members[0], attacks: 3 }] } } })
   assert.equal(rows.find(r => r.tag === '#A').statuses.raids.tone, 'neutral')
+})
+
+test('Ordena pela presença de número e mantém a ordem de pendências dentro de cada grupo', () => {
+  const rows = buildAttackOverview({ members, raidRecord, war })
+  const coverage = { '#A': false, '#B': true }
+  const tags = list => list.map(row => row.tag)
+  assert.deepEqual(tags(sortOverviewByPhone(rows, coverage, 'with-phone')), ['#B', '#A', '#C'])
+  assert.deepEqual(tags(sortOverviewByPhone(rows, coverage, 'without-phone')), ['#A', '#C', '#B'])
+  assert.deepEqual(tags(sortOverviewByPhone(rows, null, 'with-phone')), ['#A', '#B', '#C'])
+  assert.deepEqual(tags(sortOverviewByPhone(rows, coverage, 'pending')), ['#A', '#B', '#C'])
+  assert.deepEqual(tags(rows), ['#A', '#B', '#C'])
 })

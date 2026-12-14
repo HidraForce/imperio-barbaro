@@ -8,6 +8,14 @@ let selectedClanIds=[], savedClanIds=null
 const clanInputs=new Map()
 const receivedAnnouncementIds=new Set()
 const clanStorageKey='imperio-notification-clans'
+const setupMessages={
+ 'AV-CONFIG':'Não foi possível carregar a configuração dos avisos. Verifique a conexão e tente novamente.',
+ 'AV-WORKER':'O navegador não conseguiu preparar os avisos. Abra pelo ícone do Império no iPhone ou pelo Chrome no Android e tente novamente.',
+ 'AV-PERMISSAO':'Permita os avisos quando o navegador perguntar ou confira a permissão nas configurações do aparelho.',
+ 'AV-INSCRICAO':'O navegador não conseguiu conectar os avisos deste aparelho. Verifique a conexão e tente novamente.',
+ 'AV-VERIFICAR':'Não foi possível verificar a inscrição com o servidor. Tente novamente.',
+ 'AV-SALVAR':'Não foi possível salvar a inscrição no servidor. Tente novamente.',
+}
 let installationObserved=false
 const permission=()=>('Notification'in window?Notification.permission:'default')
 window.addEventListener('beforeinstallprompt',event=>{event.preventDefault();deferredInstall=event;render()})
@@ -19,6 +27,7 @@ async function request(path,options={}){
  return result
 }
 function step(text){const li=document.createElement('li');li.textContent=text;return li}
+function showSetupFailure(code){byId('action-feedback').textContent=`${setupMessages[code]} (${code})`}
 function validClanIds(ids){
  return Array.isArray(ids)?config.clans.map(clan=>clan.id).filter(id=>ids.includes(id)):[]
 }
@@ -67,12 +76,11 @@ function render(){
  byId('member-feed').hidden=document.body.dataset.page!=='member'
  renderClanChoices()
  if(checking){byId('setup-status').textContent='Verificando os avisos deste celular…';byId('setup-description').textContent='Conferindo a permissão e a conexão dos avisos.';return}
- if(!config){byId('setup-status').textContent='Conecte-se para preparar o app.';byId('setup-description').textContent='Precisamos de internet para ativar os avisos.';byId('retry-setup').hidden=false;return}
  if(state==='install-first'){
   byId('setup-status').textContent='No iPhone, instale primeiro.'
-  byId('setup-description').textContent='Depois, abra pelo ícone do Império, escolha seus clãs e ative os avisos.'
+  byId('setup-description').textContent='Os avisos exigem iOS ou iPadOS 16.4 ou superior. Abra pelo ícone do Império, escolha seus clãs e ative os avisos.'
   byId('install-instructions').hidden=false
-  byId('install-steps').replaceChildren(...['Abra este link no Safari.','Toque em Compartilhar e em Adicionar à Tela de Início.','Toque em Adicionar, abra o Império pelo ícone e ative os avisos.'].map(step))
+  byId('install-steps').replaceChildren(...['Abra este link no Safari.','Toque em Compartilhar e em Adicionar à Tela de Início.','Se aparecer, ative Abrir como App da Web. Depois, toque em Adicionar, abra o Império pelo ícone e ative os avisos.'].map(step))
  }else if(state==='unsupported'){
   byId('setup-status').textContent='Abra no navegador do celular.';byId('setup-status').classList.add('warning')
   byId('setup-description').textContent='Se estiver no WhatsApp, abra este link no Chrome (Android) ou Safari (iPhone). É preciso um navegador com suporte a notificações e conexão segura.'
@@ -80,6 +88,12 @@ function render(){
  }else if(state==='blocked'){
   byId('setup-status').textContent='Seus avisos estão bloqueados.';byId('setup-status').classList.add('warning')
   byId('setup-description').textContent='Permita as notificações nas configurações deste site ou app no celular. Depois, volte aqui e toque em Verificar novamente.';byId('retry-setup').hidden=false
+ }else if(!config){
+  byId('setup-status').textContent='Conecte-se para preparar o app.';byId('setup-description').textContent='Precisamos de internet para ativar os avisos.';byId('retry-setup').hidden=false
+ }else if(!registration){
+  byId('setup-status').textContent='Preparação dos avisos pendente.'
+  byId('setup-description').textContent='Toque em Verificar novamente para preparar os avisos neste aparelho.'
+  byId('retry-setup').hidden=false
  }else if(state==='retry'){
   byId('setup-status').textContent='Permissão ativa. Verificação pendente.'
   byId('setup-description').textContent='Não conseguimos confirmar a conexão com os avisos agora. Verifique sua internet e toque em Verificar novamente.'
@@ -115,22 +129,24 @@ async function sync(){
  const current=++setupGeneration
  if(!config||!registration||!supported()||permission()!=='granted'){subscribed=false;verificationFailed=false;subscriptionMissing=false;checking=false;render();loadFeed();return}
  checking=true;busy=true;verificationFailed=false;subscriptionMissing=false;byId('action-feedback').textContent='';render()
+ let stage='AV-INSCRICAO'
  try{
   let subscription=await registration.pushManager.getSubscription()
   if(permission()!=='granted'){subscribed=false}
   else{
    // Permission belongs to the browser. Repair a missing subscription only when
    // it is still granted; never request permission automatically on reopening.
-   let prefs=subscription?await restoreSubscription(subscription):null
+   let prefs
+   if(subscription){stage='AV-VERIFICAR';prefs=await restoreSubscription(subscription)}
    if(!subscription){subscriptionMissing=true;subscribed=false;subscription=await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:appKey()});subscriptionMissing=false}
-   if(!prefs?.clanIds?.length) prefs=await saveSubscription(subscription,savedClanIds||selectedClanIds)
+   if(!prefs?.clanIds?.length){stage='AV-SALVAR';prefs=await saveSubscription(subscription,savedClanIds||selectedClanIds)}
    if(current===setupGeneration){
     subscribed=permission()==='granted'
     if(subscribed)acceptClanSelection(prefs.clanIds,true)
    }
   }
  }
- catch(e){if(current===setupGeneration){verificationFailed=true;byId('action-feedback').textContent=e.message}}
+ catch{if(current===setupGeneration){verificationFailed=true;showSetupFailure(stage)}}
  finally{busy=false;checking=false}
  if(current!==setupGeneration)return
  render();loadFeed()
@@ -138,16 +154,19 @@ async function sync(){
 byId('enable-notifications').addEventListener('click',async()=>{
  if(busy||!registration||!config||!selectedClanIds.length)return
  busy=true;verificationFailed=false;byId('action-feedback').textContent='';render()
+ let stage='AV-PERMISSAO'
  try{
   // Ask directly from the tap, before any network call (required on iOS).
   const result=permission()==='granted'?'granted':await Notification.requestPermission()
-  if(result!=='granted')throw Error('Ative as notificações para receber os avisos e concluir a preparação.')
+  if(result!=='granted'){showSetupFailure(stage);return}
+  stage='AV-INSCRICAO'
   let subscription=await registration.pushManager.getSubscription()
-  if(!subscription)subscription=await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:appKey()})
+  if(!subscription){subscriptionMissing=true;subscription=await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:appKey()})}
   subscriptionMissing=false
+  stage='AV-SALVAR'
   const prefs=await saveSubscription(subscription,selectedClanIds)
   acceptClanSelection(prefs.clanIds);subscribed=true
- }catch(e){verificationFailed=permission()==='granted';byId('action-feedback').textContent=e.message||'Não foi possível ativar. Abra no navegador do celular e tente novamente.'}
+ }catch{verificationFailed=permission()==='granted';showSetupFailure(stage)}
  finally{busy=false;render();loadFeed()}
 })
 byId('save-clans').addEventListener('click',async()=>{
@@ -222,14 +241,26 @@ function boot(){
  bootPromise=prepare().finally(()=>{bootPromise=null})
  return bootPromise
 }
+async function activeWorker(){
+ const workers=navigator.serviceWorker
+ let timer
+ try{
+  return await Promise.race([
+   workers.register('/pwa-sw.js',{updateViaCache:'none'}).then(()=>workers.ready),
+   new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('O navegador demorou para preparar os avisos.')),10000)}),
+  ])
+ }finally{clearTimeout(timer)}
+}
 async function prepare(){
  checking=true;byId('action-feedback').textContent='';render()
+ let stage='AV-CONFIG'
  try{
   config=await request('/api/push/config')
   prepareClanChoices()
-  if('serviceWorker'in navigator){await navigator.serviceWorker.register('/pwa-sw.js',{updateViaCache:'none'});registration=await navigator.serviceWorker.ready}
+  stage='AV-WORKER'
+  if(supported()&&(!ios||installed()))registration=await activeWorker()
   if(new URLSearchParams(location.search).has('clan'))history.replaceState(null,'',location.pathname+location.hash)
   await sync()
- }catch(e){checking=false;verificationFailed=permission()==='granted';byId('action-feedback').textContent=e.message;render()}
+ }catch{checking=false;verificationFailed=permission()==='granted';showSetupFailure(stage);render()}
 }
 render();loadFeed();boot();feedTimer=setInterval(()=>{if(!document.hidden)loadFeed()},60000)

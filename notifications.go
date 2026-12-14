@@ -239,6 +239,7 @@ func (a *app) subscribePush(w http.ResponseWriter, r *http.Request) {
 	 installed=CASE WHEN excluded.installed=1 THEN 1 ELSE push_subscriptions.installed END
 	 RETURNING clan_id`, id, s.Endpoint, s.Keys.P256dh, s.Keys.Auth, preference, time.Now().Unix(), boolInt(input.Installed)).Scan(&preference)
 	if err != nil {
+		log.Printf("Falha ao gravar inscrição de avisos (%T)", err)
 		securityError(w, 500, "Não foi possível ativar os avisos. Tente novamente.")
 		return
 	}
@@ -286,6 +287,7 @@ func (a *app) restorePush(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
+		log.Printf("Falha ao recuperar inscrição de avisos (%T)", err)
 		securityError(w, 500, "Não foi possível recuperar seu clã. Tente novamente.")
 		return
 	}

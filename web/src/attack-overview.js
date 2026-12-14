@@ -1,5 +1,6 @@
 import { entryEligibility } from './member-eligibility.js'
 import { clanPresence } from './member-presence.js'
+import { accountTag } from './contact-numbers.js'
 
 const tagKey = tag => (tag || '').replace(/^#/, '').toUpperCase()
 
@@ -63,4 +64,11 @@ export function buildAttackOverview({ members, raidRecord, war, leagueWar, leagu
 
 function parseClashDate(value) {
   return Date.parse((value || '').replace(/^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})\.000Z$/, '$1-$2-$3T$4:$5:$6Z'))
+}
+
+export function sortOverviewByPhone(rows, coverage, first) {
+  if (coverage == null || first === 'pending') return rows
+  const hasPhone = row => Boolean(coverage[accountTag(row.tag)])
+  const direction = first === 'with-phone' ? -1 : 1
+  return [...rows].sort((a, b) => direction * (Number(hasPhone(a)) - Number(hasPhone(b))))
 }
