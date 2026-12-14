@@ -143,3 +143,44 @@ func TestRulesRejectInvalidLinksAndPrivateWrites(t *testing.T) {
 		t.Fatal("cross-origin write accepted")
 	}
 }
+
+func TestSecondaryClanWordingUpdatesExistingRules(t *testing.T) {
+	a := adminTestApp(t)
+	handler := adminTestRouter(a)
+	doc, err := readRules(context.Background(), a.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc.Clans[1].WarSummary = "Orientação revisada pela liderança"
+	doc.Clans[1].Topics[0].Items[0] = "Aqui é uma escola: pode errar, perguntar e aprender. O foco é um ambiente saudável para recuperar vilas rushadas e aprender ataques. Regra publicada pela liderança."
+	doc.Clans[1].Topics[1].Items[0] = "São necessários 30 dias de academia e indicação de um Colíder da academia."
+	saved := adminTestRequest(handler, "PUT", "https://dashboard.imperiobarbaro.com.br/api/rules", doc, true)
+	if saved.Code != 200 {
+		t.Fatal(saved.Code, saved.Body.String())
+	}
+	for range 2 {
+		if err := initRules(a.db); err != nil {
+			t.Fatal(err)
+		}
+	}
+	updated, err := readRules(context.Background(), a.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Revision != doc.Revision+2 || updated.Clans[1].WarSummary != doc.Clans[1].WarSummary {
+		t.Fatal("migration changed unrelated rules or ran twice")
+	}
+	home := adminTestRequest(handler, "GET", "https://imperiobarbaro.com.br/", nil, false)
+	if home.Code != 200 {
+		t.Fatal(home.Code, home.Body.String())
+	}
+	page := home.Body.String()
+	for _, want := range []string{"segundo braço da comunidade", "Regra publicada pela liderança.", "30 dias no clã e indicação de um Colíder do clã", "https://discord.gg/fARmRu7Jaj"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+	if strings.Contains(page, "academia") || strings.Contains(page, "Aqui é uma escola") {
+		t.Fatal("old clan wording still published")
+	}
+}

@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onMounted, onUnmounted, provide, ref, watch } from 'vue'
-import { buildAttackOverview } from './attack-overview.js'
+import { buildAttackOverview, sortOverviewByPhone } from './attack-overview.js'
 import { clanPresence, withClanPresence } from './member-presence.js'
 import { csvCell } from './report-csv.js'
 import { membersCSV, downloadCSV, membershipLabel, roleLabel } from './admin-reports.js'
@@ -119,14 +119,17 @@ const raidPlayers=computed(()=>{
 const nonAttackers=computed(()=>raidPlayers.value.filter(m=>m.inRoster&&m.attacks===0))
 const visibleRaidPlayers=computed(()=>raidPlayers.value.filter(m=>raidFilter.value==='all'||(raidFilter.value==='missing'?m.inRoster&&m.attacks===0:m.attacks>0)))
 const attackingCount=computed(()=>raidPlayers.value.filter(m=>m.attacks>0).length)
-const onlyPending=ref(false),presenceFilter=ref('all')
+const onlyPending=ref(false),presenceFilter=ref('all'),overviewSort=ref('pending')
 const currentRoster=computed(()=>!loading.value&&Array.isArray(clan.value?.memberList)?clan.value.memberList:undefined)
 const memberPresence=tag=>clanPresence(tag,currentRoster.value)
 watch(currentRoster,value=>{if(!value)presenceFilter.value='all'})
 const overviewRaidRecord=computed(()=>raidRecords.value[0]||null)
 const overviewColumns=[{key:'raids',label:'Raids'},{key:'war',label:'Guerra'},{key:'cwl',label:'CWL'}]
 const overviewRows=computed(()=>buildAttackOverview({members:currentRoster.value,raidRecord:overviewRaidRecord.value,war:war.value,leagueWar:leagueWar.value,leagueMembers:leagueMembers.value,loading:loading.value,leagueLoading:leagueLoading.value||leagueWarLoading.value,warError:warError.value,leagueError:leagueError.value||roundError.value}))
-const visibleOverviewRows=computed(()=>overviewRows.value.filter(row=>(!onlyPending.value||row.pendingCount>0)&&(!currentRoster.value||presenceFilter.value==='all'||row.current===(presenceFilter.value==='current'))))
+const visibleOverviewRows=computed(()=>{
+ const rows=overviewRows.value.filter(row=>(!onlyPending.value||row.pendingCount>0)&&(!currentRoster.value||presenceFilter.value==='all'||row.current===(presenceFilter.value==='current')))
+ return sortOverviewByPhone(rows,phoneCoverage.value,overviewSort.value)
+})
 const formerCount=computed(()=>overviewRows.value.filter(row=>row.current===false).length)
 const pendingPlayers=computed(()=>overviewRows.value.filter(row=>row.pendingCount>0&&row.current===true).length)
 
@@ -228,8 +231,8 @@ onUnmounted(()=>{clearInterval(moderationTimer);document.removeEventListener('vi
         <p v-else-if="!loading">Nenhum aviso ou punição ativo neste clã.</p>
       </section>
       <div class="attack-toolbar">
-        <div><h2>Quem precisa atacar <em>{{ currentRoster?pendingPlayers+' no clã atual':'Vínculo não conferido' }}</em></h2><p>Pendências primeiro. Verde: todos os ataques usados. Vermelho: faltam ataques. Cinza: sem obrigação confirmada ou sem dados.</p></div>
-        <div class="overview-filters"><label>Vínculo ao clã<select v-model="presenceFilter" :disabled="!currentRoster"><option value="all">Todos os registros</option><option value="current">No clã atual</option><option value="former">Fora do clã atual</option></select></label><label class="pending-toggle"><input type="checkbox" v-model="onlyPending"> Só pendências</label></div>
+        <div><h2>Quem precisa atacar <em>{{ currentRoster?pendingPlayers+' no clã atual':'Vínculo não conferido' }}</em></h2><p>Verde: todos os ataques usados. Vermelho: faltam ataques. Cinza: sem obrigação confirmada ou sem dados.</p></div>
+        <div class="overview-filters"><label>Vínculo ao clã<select v-model="presenceFilter" :disabled="!currentRoster"><option value="all">Todos os registros</option><option value="current">No clã atual</option><option value="former">Fora do clã atual</option></select></label><label>Ordenar por<select v-model="overviewSort" :disabled="phoneCoverage==null"><option value="pending">Pendências primeiro</option><option value="with-phone">Com número primeiro</option><option value="without-phone">Sem número primeiro</option></select></label><label class="pending-toggle"><input type="checkbox" v-model="onlyPending"> Só pendências</label></div>
       </div>
       <p v-if="formerCount" class="former-members-note">{{ formerCount }} jogador(es) fora do clã atual. O histórico de ataques foi preservado; esses registros aparecem separados nas mensagens e não são cobrança dos membros atuais.</p>
       <div class="attack-context">

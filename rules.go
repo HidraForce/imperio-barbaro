@@ -116,6 +116,25 @@ func validateRules(d *rulesDocument) error {
 	return nil
 }
 
+func updateSecondaryClanRules(clan *clanRulebook) bool {
+	wording := strings.NewReplacer(
+		"Aqui é uma escola: pode errar, perguntar e aprender. O foco é um ambiente saudável para recuperar vilas rushadas e aprender ataques.",
+		"Somos o segundo braço da comunidade. Cada jogador pode evoluir no seu ritmo e contar com a equipe.",
+		"30 dias de academia", "30 dias no clã",
+		"Colíder da academia", "Colíder do clã",
+	)
+	changed := false
+	for _, topic := range clan.Topics {
+		for i, item := range topic.Items {
+			if revised := wording.Replace(item); revised != item {
+				topic.Items[i] = revised
+				changed = true
+			}
+		}
+	}
+	return changed
+}
+
 func initRules(db *database) error {
 	var defaults rulesDocument
 	if err := json.Unmarshal(rulesDefaults, &defaults); err != nil {
@@ -153,9 +172,17 @@ func initRules(db *database) error {
 	if err = json.Unmarshal([]byte(payload), &published); err != nil {
 		return err
 	}
-	if len(published.Clans) == 2 {
-		published.Revision = revision + 1
+	changed := len(published.Clans) == 2
+	if changed {
 		published.Clans = append(published.Clans, defaults.Clans[2])
+	}
+	for i := range published.Clans {
+		if published.Clans[i].ID == "2" && updateSecondaryClanRules(&published.Clans[i]) {
+			changed = true
+		}
+	}
+	if changed {
+		published.Revision = revision + 1
 		if err = validateRules(&published); err != nil {
 			return err
 		}

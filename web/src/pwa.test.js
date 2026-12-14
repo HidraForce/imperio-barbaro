@@ -64,7 +64,8 @@ const memberClans=[{id:'1',name:'Império Bárbaro · Principal'},{id:'2',name:'
 async function memberHarness({permission='granted',existing=true,saveFailure=false,clanIds,storageThrows=false,device,subscribeFailure=false,page='install',feedItems=[],hash='',standalone=true}={}){
  device??={permission,existing,enrolled:existing,clanIds,subscribeCalls:0,permissionRequests:0}
  let readFailure=false
- const elements=new Map(),listeners={},swListeners={}
+ const elements=new Map(),listeners={},swListeners={},timers=new Map()
+ let nextTimer=0
  function element(id){if(!elements.has(id))elements.set(id,{value:'',hidden:false,disabled:false,textContent:'',children:[],classList:{add(){},toggle(){},contains(){return false}},addEventListener(name,fn){this[name]=fn;if(typeof id==='string')listeners[id+':'+name]=fn},append(...nodes){this.children.push(...nodes)},replaceChildren(...nodes){this.children=nodes}});return elements.get(id)}
  let activate,registered
  const ready=new Promise(resolve=>activate=resolve),registeredPromise=new Promise(resolve=>registered=resolve)
@@ -76,6 +77,8 @@ async function memberHarness({permission='granted',existing=true,saveFailure=fal
   document:{hidden:false,body:{dataset:{page},classList:{toggle(){}}},getElementById:element,createElement:()=>element(Symbol()),addEventListener:(name,fn)=>listeners['document:'+name]=fn},
   matchMedia:()=>({matches:standalone}),localStorage:{getItem:()=>{if(storageThrows)throw Error('Storage unavailable');return device.localClans},setItem:(key,value)=>{if(storageThrows)throw Error('Storage unavailable');device.localClans=value}},location:{search:'',pathname:page==='member'?'/app':'/instalar',hash},history:{replaceState(){}},
   setInterval(){return 1},
+  setTimeout(fn){const id=++nextTimer;timers.set(id,fn);return id},
+  clearTimeout:id=>timers.delete(id),
   fetch:async(path,options)=>{
    requests.push({path,options})
    if(path.startsWith('/api/push/subscription')&&saveFailure){
@@ -97,7 +100,7 @@ async function memberHarness({permission='granted',existing=true,saveFailure=fal
  const source=await readFile(new URL('../public/member.js',import.meta.url),'utf8')
  vm.runInContext(source.replace(/^import .*\n/,''),context)
  await registeredPromise
- return {elements,listeners,swListeners,requests,context,device,setSaveFailure:value=>saveFailure=value,setReadFailure:value=>readFailure=value,setExisting:value=>device.existing=value,setSubscribeFailure:value=>subscribeFailure=value,activate:async()=>{activate(activeRegistration);await vm.runInContext('bootPromise',context)}}
+ return {elements,listeners,swListeners,requests,context,device,setSaveFailure:value=>saveFailure=value,setReadFailure:value=>readFailure=value,setExisting:value=>device.existing=value,setSubscribeFailure:value=>subscribeFailure=value,activate:async()=>{activate(activeRegistration);await vm.runInContext('bootPromise',context)},expireWorkerWait:async()=>{assert.equal(timers.size,1);for(const timer of timers.values())timer();await vm.runInContext('bootPromise',context)}}
 }
 
 test('Installed app waits for the active worker and recognizes existing permission without another tap or reload',async()=>{
@@ -127,6 +130,35 @@ test('First activation immediately completes the installed app setup',async()=>{
  assert.equal(app.elements.get('setup-status').textContent,'Avisos ativados.')
  assert.equal(app.elements.get('test-notification').hidden,false)
  assert.deepEqual(JSON.parse(app.requests.find(item=>item.path==='/api/push/subscription').options.body),{subscription:{endpoint:'device-only'},clanIds:['1','2','3'],installed:true})
+})
+
+test('A worker that never becomes ready shows a setup code and allows retrying',async()=>{
+ const app=await memberHarness({permission:'default',existing:false})
+ await app.expireWorkerWait()
+ assert.equal(app.elements.get('setup-status').textContent,'Preparação dos avisos pendente.')
+ assert.match(app.elements.get('action-feedback').textContent,/AV-WORKER/)
+ assert.equal(app.elements.get('enable-notifications').hidden,true)
+ assert.equal(app.elements.get('retry-setup').hidden,false)
+ assert.ok(!app.requests.some(item=>item.path.startsWith('/api/push/subscription')))
+ const retry=app.listeners['retry-setup:click']()
+ await app.activate()
+ await retry
+ assert.equal(app.elements.get('enable-notifications').disabled,false)
+ await app.listeners['enable-notifications:click']()
+ assert.equal(app.elements.get('setup-status').textContent,'Avisos ativados.')
+})
+
+test('A browser enrollment error can be retried without requesting permission a second time',async()=>{
+ const app=await memberHarness({permission:'default',existing:false,subscribeFailure:true})
+ await app.activate()
+ await app.listeners['enable-notifications:click']()
+ assert.match(app.elements.get('action-feedback').textContent,/AV-INSCRICAO/)
+ assert.equal(app.elements.get('enable-notifications').textContent,'Reconectar avisos')
+ assert.ok(!app.requests.some(item=>item.path==='/api/push/subscription'))
+ app.setSubscribeFailure(false)
+ await app.listeners['enable-notifications:click']()
+ assert.equal(app.elements.get('setup-status').textContent,'Avisos ativados.')
+ assert.equal(app.device.permissionRequests,1)
 })
 
 test('Only standalone launches or a browser installation event report an installation',async()=>{
