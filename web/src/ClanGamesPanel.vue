@@ -7,12 +7,13 @@ import { buildObservedClanGamesProgress, clanGamesCSV, clanGamesPoints, clanGame
 const props = defineProps({ clanId: String, configured: Boolean })
 const selectedSeason = ref(new Date().toISOString().slice(0, 7))
 const data = ref(null), loading = ref(false), busy = ref(false), error = ref(''), feedback = ref(''), stale = ref(false)
-const statusFilter = ref('all'), presenceFilter = ref('all'), settingsOpen = ref(false), form = ref(null)
+const statusFilter = ref('all'), presenceFilter = ref('current'), settingsOpen = ref(false), form = ref(null)
 let generation = 0, poll
 const seasons = computed(() => [...new Set([selectedSeason.value, ...(data.value?.seasons || [])])].sort().reverse())
 const event = computed(() => data.value?.event)
 const summary = computed(() => data.value?.summary || {})
 const observed = computed(() => buildObservedClanGamesProgress(data.value?.items || [], event.value))
+const formerCount = computed(() => data.value?.items.filter(row => row.current === false).length || 0)
 const rows = computed(() => visibleClanGames(data.value?.items || [], statusFilter.value, presenceFilter.value))
 const stateLabel = computed(() => event.value?.state === 'ended' ? event.value.finalized ? 'Encerrado · coleta concluída' : 'Encerrado · aguardando conferência' : ({ upcoming: 'Antes do início', active: 'Em andamento' })[event.value?.state] || 'Situação indisponível')
 const progress = computed(() => event.value?.clanTarget > 0 ? Math.min(100, Math.max(0, (summary.value.points || 0) / event.value.clanTarget * 100)) : 0)
@@ -128,20 +129,20 @@ onUnmounted(() => { generation++; clearInterval(poll) })
       <div class="games-progress games-observed-progress">
         <div><span>Aumento observado nas contas acompanhadas</span><strong>{{ number(observed.points) }} <small>pontos observados</small></strong></div>
         <div class="games-observed-accounts"><strong>{{ number(observed.participants) }}</strong><span>conta(s) com aumento observado</span></div>
-        <p>Soma somente as contas que estavam no clã na última coleta, desde a referência de cada uma. Pode estar incompleta ou incluir pontos feitos em outro clã; não é o total oficial do clã.<span v-if="observed.missing"> {{ number(observed.missing) }} conta(s) ainda sem pontuação disponível.</span></p>
+        <p>Soma o aumento do contador “Games Champion” dos membros atuais. Inclui registros parciais, possíveis pontos de outro clã e o excedente do último desafio.<span v-if="observed.missing"> {{ number(observed.missing) }} conta(s) ainda sem pontuação disponível.</span></p>
       </div>
       <div class="games-progress">
         <div><span>Pontos confirmados desde referência anterior ao evento</span><strong>{{ number(summary.points) }} <small>/ {{ number(event.clanTarget) }}</small></strong></div>
         <progress :value="progress" max="100" aria-label="Progresso confirmado desde referência anterior ao evento">{{ Math.round(progress) }}%</progress>
-        <p>Somente registros com referência válida antes do início e vínculo acompanhado entram nesta comparação com a meta. Os registros a conferir ficam fora.</p>
+        <p>O painel contabiliza até {{ number(event.playerCap) }} pontos por jogador com referência anterior ao início e vínculo acompanhado. Registros a conferir ficam fora. Consulte o jogo para ver o total oficial.</p>
       </div>
       <div class="stats games-stats">
         <article><small>COM AUMENTO OBSERVADO</small><strong>{{ number(observed.participants) }}</strong><span>{{ number(summary.participants) }} com referência registrada antes do evento</span></article>
         <article><small>META CONFIRMADA</small><strong>{{ number(summary.completed) }}</strong><span>Atingiram a meta do cargo com referência válida</span></article>
         <article><small>ZERO CONFIRMADO</small><strong class="missing-count">{{ number(summary.zero) }}</strong><span>Com referência válida e vínculo acompanhado</span></article>
-        <article><small>A CONFERIR</small><strong>{{ number(summary.review) }}</strong><span>Dados incompletos ou vínculo incerto</span></article>
+        <article><small>A CONFERIR</small><strong>{{ number(summary.review) }}</strong><span>Membros atuais com dados incompletos ou vínculo incerto</span></article>
       </div>
-      <p class="report-note games-explanation">Os pontos vêm da diferença do contador “Games Champion”. A coleta automática acontece a cada 15 minutos, mesmo com o painel fechado. É preciso registrar a referência antes do início. Entradas, saídas e dados incompletos ficam a conferir; esta tela não gera avisos ou punições.</p>
+      <p class="report-note games-explanation">A coleta automática acontece a cada 15 minutos, mesmo com o painel fechado. Esta tela não gera avisos ou punições.<span v-if="formerCount"> Para consultar os {{ formerCount }} registros de ex-membros, selecione “Fora do clã na última coleta”.</span></p>
       <div v-if="data.problems?.length" class="notice error" role="status"><strong>Coleta incompleta</strong><ul><li v-for="problem in data.problems" :key="problem">{{ problem }}</li></ul></div>
       <div class="games-filters">
         <label>Situação<select v-model="statusFilter"><option value="all">Todos os registros</option><option value="observed-positive">Com aumento observado</option><option value="observed-zero">Sem aumento observado desde a referência</option><option value="zero">Zero registrado (confirmado)</option><option value="below">Abaixo da meta (confirmado)</option><option value="contributing">Contribuindo (confirmado)</option><option value="completed">Meta cumprida</option><option value="review">A conferir</option><option value="ineligible">Não elegível</option></select></label>
@@ -155,7 +156,12 @@ onUnmounted(() => { generation++; clearInterval(poll) })
           <tbody>
             <tr v-for="row in rows" :key="row.tag" :class="'games-row-' + row.status">
               <th scope="row"><b>{{ row.name || row.tag }}</b><small>{{ row.tag }} · {{ roleLabel(row.role) }}<span v-if="row.townHallLevel"> · CV {{ row.townHallLevel }}</span></small><span v-if="row.current === false" class="former-member-badge">Fora do clã na coleta</span></th>
-              <td class="games-points"><b>{{ clanGamesPoints(row) }}</b><small>Meta: {{ number(row.target) }}</small><small v-if="row.partial">Parcial · a conferir</small></td>
+              <td class="games-points">
+                <b>{{ clanGamesPoints(row) }}</b>
+                <small v-if="row.clanPoints != null && row.points > row.clanPoints">{{ number(row.points) }} no contador</small>
+                <small>Meta de {{ number(row.target) }}</small>
+                <small v-if="row.partial">Parcial · a conferir</small>
+              </td>
               <td class="games-situation"><span class="games-status" :class="row.status"><i aria-hidden="true"></i>{{ clanGamesStatus(row) }}</span><small v-if="row.reason">{{ row.reason }}</small></td>
               <td class="games-updated">{{ date(row.updatedAt) }}<small v-if="row.baselineAt">Referência: {{ date(row.baselineAt) }}</small></td>
             </tr>

@@ -28,6 +28,23 @@ test('Filtros preservam incertezas e distinguem membros atuais dos antigos', () 
   assert.equal(items[0].tag, '#OLD')
 })
 
+test('Limite do clã preserva o contador e o CSV distingue pontuação confirmada, zero e ausência de confirmação', () => {
+  const items = [
+    { current: true, status: 'completed', points: 10100, clanPoints: 10000, target: 4000 },
+    { current: true, status: 'review', points: 10050, clanPoints: null, partial: true },
+    { current: true, status: 'zero', points: 0, clanPoints: 0, target: 4000 },
+  ]
+  assert.equal(clanGamesPoints(items[0]), '10.000')
+  assert.equal(clanGamesPoints(items[1]), '10.050 observados')
+  assert.equal(clanGamesPoints(items[2]), '0')
+  assert.equal(buildObservedClanGamesProgress(items).points, 20150)
+  const [header, completed, partial, zero] = clanGamesCSV(items, { season: '2026-12' }, '1').split('\r\n')
+  assert.ok(header.endsWith('"Pontos contabilizados para o clã"'))
+  assert.ok(completed.includes(',"10100",') && completed.endsWith(',"10000"'))
+  assert.ok(partial.includes(',"10050",') && partial.endsWith(',""'))
+  assert.ok(zero.endsWith(',"0"'))
+})
+
 test('CSV mantém falta de dados, precisão parcial e nomes seguros para planilhas', () => {
   const csv = clanGamesCSV([
     { tag: '#P0Y8LQ', name: '=HYPERLINK("https://exemplo.test")', role: 'member', points: null, target: 4000, current: true, status: 'review', reason: '+Conferir', updatedAt: '2026-11-23T08:00:00Z' },

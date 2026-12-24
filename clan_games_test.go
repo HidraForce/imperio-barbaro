@@ -121,6 +121,7 @@ func TestClanGamesUnknownAndFailureStatesNeverBecomeConfirmedZero(t *testing.T) 
 			case "stale":
 				now = now.Add(time.Hour)
 			case "above cap":
+				doc.Event.PlayerCap = 4000
 				if err := applyClanGamesProfile(&doc, member.Tag, gamesTestProfile(110000), "QY8L0P", now.Add(time.Minute), floor, cutoff); err != nil {
 					t.Fatal(err)
 				}
@@ -130,6 +131,123 @@ func TestClanGamesUnknownAndFailureStatesNeverBecomeConfirmedZero(t *testing.T) 
 				t.Fatal(view)
 			}
 		})
+	}
+}
+
+func TestClanGamesLimitsContributionsButKeepsAchievementEvidence(t *testing.T) {
+	doc, start, _, _, _ := gamesTestDocument(t)
+	if doc.Event.PlayerCap != 10000 || doc.Event.MemberTarget != 4000 || doc.Event.ClanTarget != 50000 {
+		t.Fatal(doc.Event)
+	}
+	now := start.Add(time.Hour)
+	baseline := int64(100000)
+	for _, points := range []int64{0, 3999, 4000, 10000, 10050, 10100, 10200, 11500} {
+		latest := baseline + points
+		tag := fmt.Sprintf("#%d", points)
+		doc.Members[tag] = &clanGamesSnapshot{
+			Tag: tag, Current: true, TownHallLevel: 15, Baseline: &baseline, Latest: &latest,
+			BaselineAt: start.Add(-time.Minute).Format(time.RFC3339), UpdatedAt: now.Format(time.RFC3339),
+		}
+	}
+	view := clanGamesView(doc, now)
+	if view.Summary.Points != 47999 || view.Summary.Completed != 5 || view.Summary.Participants != 6 || view.Summary.Zero != 1 || view.Summary.Review != 1 {
+		t.Fatal(view.Summary)
+	}
+	for _, row := range view.Items {
+		if row.Points == nil || *row.Points != *doc.Members[row.Tag].Latest-baseline {
+			t.Fatal("lost raw achievement change", row)
+		}
+		if *row.Points == 11500 {
+			if row.ClanPoints != nil || row.Status != "review" {
+				t.Fatal("unexpected jump credited", row)
+			}
+		} else if row.ClanPoints == nil || *row.ClanPoints != min(*row.Points, 10000) {
+			t.Fatal("incorrect contribution", row)
+		}
+	}
+	member := doc.Members["#10050"]
+	member.BaselineAt = start.Add(time.Minute).Format(time.RFC3339)
+	row := clanGamesMemberRow(doc.Event, member, now)
+	if row.Status != "review" || !row.Partial || row.ClanPoints != nil || *row.Points != 10050 {
+		t.Fatal("late reference was treated as confirmed", row)
+	}
+}
+
+func TestClanGamesFormerMembersPreserveHistoryWithoutBlockingFinalCollection(t *testing.T) {
+	doc, start, end, floor, cutoff := gamesTestDocument(t)
+	player := clanGamesRosterMember{Tag: "#P0Y8LQ", TownHallLevel: 15}
+	applyClanGamesRoster(&doc, []clanGamesRosterMember{player}, start.Add(-time.Hour))
+	if err := applyClanGamesProfile(&doc, player.Tag, gamesTestProfile(9000), "QY8L0P", start.Add(-time.Hour), floor, cutoff); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyClanGamesProfile(&doc, player.Tag, gamesTestProfile(9750), "QY8L0P", start.Add(time.Hour), floor, cutoff); err != nil {
+		t.Fatal(err)
+	}
+	applyClanGamesRoster(&doc, nil, start.Add(2*time.Hour))
+	member := doc.Members[player.Tag]
+	member.Failure = "O perfil não confirma a presença neste clã."
+	doc.Problems = []string{player.Tag + ": " + member.Failure, "Lista de membros: falha na API"}
+	view := clanGamesView(doc, end)
+	if view.Event.Finalized || view.Summary.Review != 0 || view.Summary.Points != 0 || len(view.Problems) != 1 || view.Problems[0] != doc.Problems[1] {
+		t.Fatal(view)
+	}
+	if len(view.Items) != 1 || view.Items[0].Current || *view.Items[0].Points != 750 || view.Items[0].ClanPoints != nil || strings.Contains(view.Items[0].Reason, member.Failure) {
+		t.Fatal("former member history", view.Items)
+	}
+	if len(doc.Problems) != 2 || member.Failure == "" || member.needsProfile() {
+		t.Fatal("stored history lost or a former member still needs a profile", doc)
+	}
+	applyClanGamesRoster(&doc, []clanGamesRosterMember{player}, start.Add(3*time.Hour))
+	if !member.needsProfile() || len(clanGamesView(doc, start.Add(3*time.Hour)).Problems) != 2 {
+		t.Fatal("returning member's failure was hidden")
+	}
+	if err := applyClanGamesProfile(&doc, player.Tag, gamesTestProfile(9800), "QY8L0P", start.Add(3*time.Hour), floor, cutoff); err != nil {
+		t.Fatal(err)
+	}
+	if row := clanGamesMemberRow(doc.Event, member, start.Add(3*time.Hour)); row.Status != "review" || !strings.Contains(row.Reason, "Retorno") {
+		t.Fatal(row)
+	}
+	doc.Problems = nil
+	applyClanGamesRoster(&doc, nil, start.Add(4*time.Hour))
+	applyClanGamesRoster(&doc, []clanGamesRosterMember{{Tag: "#QY8L0P", TownHallLevel: 15}}, end.Add(11*time.Minute))
+	view = clanGamesView(doc, end.Add(11*time.Minute))
+	if len(view.Items) != 1 || *view.Items[0].Points != 800 || !view.Event.Finalized {
+		t.Fatal("an absent or post-event member kept the season open", view)
+	}
+}
+
+func TestClanGamesCollectionSkipsFormerProfilesAndShowsCurrentFailures(t *testing.T) {
+	db := integrationDatabase(t, false)
+	if err := initClanGames(db); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	now := time.Now().UTC()
+	season := now.Format("2006-01")
+	doc, _, err := readClanGamesDocument(ctx, db, "QY8L0P", season)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc.Event.StartTime = now.Add(-time.Hour).Format(time.RFC3339)
+	doc.Event.EndTime = now.Add(time.Hour).Format(time.RFC3339)
+	applyClanGamesRoster(&doc, []clanGamesRosterMember{{Tag: "#P0Y8LQ", TownHallLevel: 15}, {Tag: "#QLP8Y0", TownHallLevel: 15}}, now.Add(-2*time.Hour))
+	if err = writeClanGamesDocument(ctx, db, "QY8L0P", &doc, 0); err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	a := &app{db: db, token: "test-token", clash: &http.Client{Transport: clashTransport(func(r *http.Request) (*http.Response, error) {
+		if strings.HasPrefix(r.URL.Path, "/v1/players/") {
+			calls.Add(1)
+			return clashResponse(503, `{"reason":"maintenance"}`), nil
+		}
+		return clashResponse(200, `{"tag":"#QY8L0P","memberList":[{"tag":"#P0Y8LQ","townHallLevel":15}]}`), nil
+	})}}
+	if err = a.collectClanGames(ctx, "QY8L0P", season, now); err != nil {
+		t.Fatal(err)
+	}
+	view, err := a.clanGamesResponse(ctx, "QY8L0P", season, now)
+	if err != nil || calls.Load() != 1 || len(view.Items) != 2 || view.Summary.Review != 1 || len(view.Problems) != 1 || !strings.HasPrefix(view.Problems[0], "#P0Y8LQ: ") {
+		t.Fatal(err, calls.Load(), view)
 	}
 }
 
