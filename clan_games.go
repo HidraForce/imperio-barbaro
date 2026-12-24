@@ -15,6 +15,8 @@ import (
 	"time"
 )
 
+const clanGamesExcessReviewThreshold = 1500
+
 type clanGamesEvent struct {
 	Season         string `json:"season"`
 	Revision       int64  `json:"revision"`
@@ -61,6 +63,7 @@ type clanGamesRow struct {
 	TownHallLevel int    `json:"townHallLevel"`
 	Current       bool   `json:"current"`
 	Points        *int64 `json:"points"`
+	ClanPoints    *int64 `json:"clanPoints"`
 	Target        int64  `json:"target"`
 	Status        string `json:"status"`
 	Reason        string `json:"reason"`
@@ -143,7 +146,7 @@ func defaultClanGamesEvent(season string) (clanGamesEvent, error) {
 		Season: season, Revision: 1,
 		StartTime:    time.Date(month.Year(), month.Month(), 22, 8, 0, 0, 0, time.UTC).Format(time.RFC3339),
 		EndTime:      time.Date(month.Year(), month.Month(), 28, 8, 0, 0, 0, time.UTC).Format(time.RFC3339),
-		MemberTarget: 4000, ElderTarget: 4000, CoLeaderTarget: 4000, LeaderTarget: 4000, ClanTarget: 50000, PlayerCap: 4000,
+		MemberTarget: 4000, ElderTarget: 4000, CoLeaderTarget: 4000, LeaderTarget: 4000, ClanTarget: 50000, PlayerCap: 10000,
 	}, nil
 }
 
@@ -232,11 +235,19 @@ func clanGamesMemberRow(event clanGamesEvent, member *clanGamesSnapshot, now tim
 		row.Status, row.Reason, row.Points = "ineligible", "Centro de Vila abaixo do nível 6.", nil
 		return row
 	}
+	if !member.Current && !member.Final {
+		row.Partial = true
+		row.Reason = "Fora do clã na última coleta. Histórico preservado para conferência."
+		if now.Before(start) {
+			row.Points = nil
+		}
+		return row
+	}
 	if now.Before(start) {
 		row.Points = nil
 		row.Status = "upcoming"
 		row.Reason = "Aguardando o início dos jogos. A referência é atualizada automaticamente."
-		if member.Baseline == nil || member.Failure != "" || !member.Current {
+		if member.Baseline == nil || member.Failure != "" {
 			row.Status, row.Partial = "review", true
 			row.Reason = "Referência inicial ainda não confirmada para este clã."
 			if member.Failure != "" {
@@ -256,8 +267,6 @@ func clanGamesMemberRow(event clanGamesEvent, member *clanGamesSnapshot, now tim
 		}
 	case member.TownHallLevel < 6:
 		row.Reason = "Elegibilidade ainda não confirmada."
-	case !member.Current && !member.Final:
-		row.Reason = "Membro fora do clã; confira em qual clã participou dos jogos."
 	case member.Baseline == nil || baselineAt.IsZero():
 		row.Reason = "Sem referência inicial. Não é possível reconstruir os pontos anteriores."
 	case !baselineAt.Before(start):
@@ -266,27 +275,56 @@ func clanGamesMemberRow(event clanGamesEvent, member *clanGamesSnapshot, now tim
 		row.Reason = "Aguardando a primeira consulta após o início dos jogos."
 	case row.Points == nil:
 		row.Reason = "O contador diminuiu; confira a referência antes de atribuir pontos."
-	case *row.Points > event.PlayerCap:
-		row.Reason = "Aumento acima do limite configurado; confira o limite e a participação no período."
+	case *row.Points-event.PlayerCap >= clanGamesExcessReviewThreshold:
+		row.Reason = "Aumento muito acima do limite individual. Confira a edição e a referência do jogador."
 	case now.Before(end) && now.Sub(updatedAt) > 45*time.Minute:
 		row.Reason = "Dados desatualizados; a ausência de novos pontos ainda não foi confirmada."
 	case !now.Before(end) && !member.Final:
 		row.Reason = "Resultado provisório; falta uma consulta válida após o encerramento."
 	default:
+		credited := min(*row.Points, event.PlayerCap)
+		row.ClanPoints = &credited
 		row.Partial = false
 		row.Status = "zero"
 		row.Reason = "Nenhum aumento de pontos registrado neste período."
-		if *row.Points >= row.Target {
+		if credited >= row.Target {
 			row.Status, row.Reason = "completed", "Meta atingida."
-		} else if *row.Points > 0 {
+			if credited < *row.Points {
+				row.Reason = "Meta atingida. O excedente do contador não entra na pontuação do clã."
+			}
+		} else if credited > 0 {
 			row.Status, row.Reason = "contributing", "Contribuiu e ainda não atingiu a meta."
 		}
 	}
 	return row
 }
 
+func (m *clanGamesSnapshot) needsProfile() bool {
+	return m.Current && !m.Final && (m.TownHallLevel <= 0 || m.TownHallLevel >= 6)
+}
+
+func clanGamesCollectionComplete(doc clanGamesDocument) bool {
+	finalProfile := false
+	for _, member := range doc.Members {
+		if member.needsProfile() {
+			return false
+		}
+		finalProfile = finalProfile || member.Final
+	}
+	_, end := clanGamesTimes(doc.Event)
+	rosterAt, err := time.Parse(time.RFC3339Nano, doc.RosterAt)
+	return finalProfile || (len(doc.Members) > 0 && err == nil && !rosterAt.Before(end.Add(10*time.Minute)))
+}
+
 func clanGamesView(doc clanGamesDocument, now time.Time) clanGamesResponse {
-	response := clanGamesResponse{Event: doc.Event, Items: []clanGamesRow{}, Seasons: []string{doc.Event.Season}, SyncedAt: doc.SyncedAt, Problems: doc.Problems}
+	response := clanGamesResponse{Event: doc.Event, Items: []clanGamesRow{}, Seasons: []string{doc.Event.Season}, SyncedAt: doc.SyncedAt, Problems: []string{}}
+	for _, problem := range doc.Problems {
+		tag, _, tagged := strings.Cut(problem, ": ")
+		if member := doc.Members[tag]; tagged && member != nil && !member.Current {
+			continue
+		}
+		response.Problems = append(response.Problems, problem)
+	}
 	start, end := clanGamesTimes(doc.Event)
 	response.Event.State = "active"
 	if now.Before(start) {
@@ -294,22 +332,19 @@ func clanGamesView(doc clanGamesDocument, now time.Time) clanGamesResponse {
 	} else if !now.Before(end) {
 		response.Event.State = "ended"
 	}
-	response.Event.Finalized = !now.Before(end) && len(doc.Members) > 0
+	response.Event.Finalized = !now.Before(end) && clanGamesCollectionComplete(doc)
 	for _, member := range doc.Members {
 		row := clanGamesMemberRow(doc.Event, member, now)
 		response.Items = append(response.Items, row)
 		if row.Current && row.TownHallLevel >= 6 {
 			response.Summary.Eligible++
 		}
-		if row.Status == "review" {
+		if row.Current && row.Status == "review" {
 			response.Summary.Review++
 		}
-		if !member.Final && row.Status != "ineligible" {
-			response.Event.Finalized = false
-		}
-		if row.Status == "completed" || row.Status == "contributing" || row.Status == "zero" {
-			response.Summary.Points += *row.Points
-			if *row.Points > 0 {
+		if row.ClanPoints != nil {
+			response.Summary.Points += *row.ClanPoints
+			if *row.ClanPoints > 0 {
 				response.Summary.Participants++
 			}
 			if row.Status == "completed" {
@@ -450,13 +485,16 @@ func applyClanGamesRoster(doc *clanGamesDocument, roster []clanGamesRosterMember
 	if !previous.IsZero() && !at.After(previous) {
 		return
 	}
-	start, _ := clanGamesTimes(doc.Event)
+	start, end := clanGamesTimes(doc.Event)
 	seen := map[string]bool{}
 	for _, person := range roster {
 		person.Tag = "#" + normalizeTag(strings.ToUpper(person.Tag))
 		seen[person.Tag] = true
 		member := doc.Members[person.Tag]
 		if member == nil {
+			if !at.Before(end) {
+				continue
+			}
 			member = &clanGamesSnapshot{Tag: person.Tag, FirstSeen: at.UTC().Format(time.RFC3339Nano)}
 			if !at.Before(start) {
 				if previous.IsZero() {
@@ -584,16 +622,8 @@ func (a *app) collectClanGames(ctx context.Context, tag, season string, now time
 		return nil
 	}
 	_, eventEnd := clanGamesTimes(doc.Event)
-	if !now.Before(eventEnd) && len(doc.Members) > 0 {
-		complete := true
-		for _, member := range doc.Members {
-			if !member.Final && !(member.TownHallLevel > 0 && member.TownHallLevel < 6) {
-				complete = false
-			}
-		}
-		if complete {
-			return nil
-		}
+	if !now.Before(eventEnd) && (len(doc.Members) == 0 || clanGamesCollectionComplete(doc)) {
+		return nil
 	}
 	doc.Problems = []string{}
 	doc.SyncedAt = now.UTC().Format(time.RFC3339Nano)
@@ -621,7 +651,7 @@ func (a *app) collectClanGames(ctx context.Context, tag, season string, now time
 	if err != nil {
 		doc.Problems = append(doc.Problems, "Lista de membros: "+err.Error())
 		for _, member := range doc.Members {
-			if !member.Final {
+			if member.needsProfile() {
 				member.Failure = "Lista de membros indisponível; a participação ainda não foi confirmada."
 			}
 		}
@@ -632,9 +662,8 @@ func (a *app) collectClanGames(ctx context.Context, tag, season string, now time
 		return fmt.Errorf("O limite de membros acompanhados neste período foi atingido.")
 	}
 	tags := []string{}
-	start, _ := clanGamesTimes(doc.Event)
 	for key, member := range doc.Members {
-		if !member.Final && (member.Current || !now.Before(start)) && !(member.TownHallLevel > 0 && member.TownHallLevel < 6) {
+		if member.needsProfile() {
 			tags = append(tags, key)
 		}
 	}

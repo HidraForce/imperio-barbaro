@@ -16,6 +16,7 @@ export function clanGamesStatus(row) {
 }
 
 export function clanGamesPoints(row) {
+  if (Number.isFinite(row.clanPoints) && row.clanPoints >= 0) return row.clanPoints.toLocaleString('pt-BR')
   if (!Number.isFinite(row.points) || row.points < 0) return '—'
   const points = row.points.toLocaleString('pt-BR')
   return row.partial ? `${points} observados` : points
@@ -58,13 +59,14 @@ export function visibleClanGames(items, status = 'all', presence = 'all') {
 
 export function clanGamesCSV(items, event, clanId) {
   const rows = [
-    ['Clã', 'Edição', 'Jogador', 'Tag', 'Cargo', 'Centro de vila', 'Vínculo na coleta', 'Pontos observados', 'Precisão', 'Meta', 'Situação', 'Conferência', 'Referência inicial (UTC)', 'Última consulta do jogador (UTC)'],
+    ['Clã', 'Edição', 'Jogador', 'Tag', 'Cargo', 'Centro de vila', 'Vínculo na coleta', 'Pontos observados', 'Precisão', 'Meta', 'Situação', 'Conferência', 'Referência inicial (UTC)', 'Última consulta do jogador (UTC)', 'Pontos contabilizados para o clã'],
     ...items.map(row => [
       clanId, event.season, row.name, row.tag, roleLabel(row.role), row.townHallLevel,
       row.current === true ? 'No clã na última coleta' : row.current === false ? 'Fora do clã na última coleta' : 'Vínculo não confirmado',
       Number.isFinite(row.points) && row.points >= 0 ? row.points : '',
       row.partial ? 'Parcial / a conferir' : Number.isFinite(row.points) && row.points >= 0 ? 'Diferença desde a referência' : 'Indisponível',
       row.target, clanGamesStatus(row), row.reason, row.baselineAt, row.updatedAt,
+      Number.isFinite(row.clanPoints) && row.clanPoints >= 0 ? row.clanPoints : '',
     ]),
   ]
   return '\uFEFF' + rows.map(row => row.map(csvCell).join(',')).join('\r\n')
